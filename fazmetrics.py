@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 LANGUAGES = {
     ext: language
     for language, extensions in {
@@ -51,6 +51,7 @@ def git(root, *args, data=None, ok=(0,)):
     env.update(GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="")
     result = subprocess.run(
         ["git", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", *args],
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         cwd=root, env=env, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     if result.returncode not in ok:
@@ -225,12 +226,35 @@ def render(report, fmt):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("folders", nargs="+", help="project or workspace directories")
+    parser.add_argument("folders", nargs="*", help="project or workspace directories")
     parser.add_argument("--format", choices=["text", "json", "csv"], default="text")
     parser.add_argument("--snapshot", action="store_true", help="skip Git history")
     parser.add_argument("--version", action="version", version=VERSION)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--track", action="store_true", help="start background scans of folders")
+    mode.add_argument("--stop", action="store_true", help="stop background scans")
+    mode.add_argument("--status", action="store_true", help="show background scan status")
+    mode.add_argument("--dashboard", action="store_true", help="open latest dashboard or scan folders once")
+    parser.add_argument("--no-open", action="store_true", help="only print dashboard URL")
+    parser.add_argument("--interval", type=int, help="seconds between scans (default 300, minimum 1)")
     args = parser.parse_intermixed_args()
+    if not args.folders and not (args.stop or args.status or args.dashboard):
+        parser.error("Select at least one folder.")
+    if (args.status or args.stop) and (args.folders or args.snapshot):
+        parser.error("Status and stop do not accept scan options.")
+    if args.interval is not None and (not args.track or args.interval < 1):
+        parser.error("Use --interval with --track and a positive number of seconds.")
+    if args.no_open and not args.dashboard:
+        parser.error("--no-open requires --dashboard.")
+    if args.dashboard and args.snapshot and not args.folders:
+        parser.error("--snapshot requires folders.")
+    args.interval = args.interval or 300
     try:
+        if args.track or args.stop or args.status or args.dashboard:
+            if args.format != "text":
+                parser.error("Use --format with a direct scan.")
+            from tracking import manage
+            return manage(args)
         render(scan(args.folders, args.snapshot), args.format)
     except (OSError, ValueError) as exc:
         parser.error(str(exc) if isinstance(exc, ValueError) else

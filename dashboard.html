@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>FazMetrics · Workspace</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#0a1019;--panel:#111b29;--line:#253346;--text:#eff5ff;--muted:#a6b5cb;--mint:#67e4be;--blue:#89adff}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header{width:min(1160px,92%);margin:auto}
+header,.row,.brand,.legend,.tabs{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+header{padding:22px 0;border-bottom:1px solid var(--line)}
+.brand{font-size:20px;font-weight:700;letter-spacing:-.6px}
+.logo{display:flex;align-items:flex-end;gap:3px;transform:skew(-14deg)}
+.logo i{width:6px;height:13px;background:var(--mint)}
+.logo i:nth-child(2){height:24px}.logo i:last-child{height:18px}
+small,p,footer,th,.axis{color:var(--muted);font-size:13px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.2px}
+h2{font-size:17px;font-weight:600;letter-spacing:-.3px}
+.intro{margin:32px 0 22px}
+.cards,.grid{display:grid;gap:16px;margin-bottom:16px}
+.cards{grid-template-columns:repeat(4,1fr)}
+.grid{grid-template-columns:minmax(0,1.8fr) minmax(300px,1fr)}
+section{min-width:0;background:var(--panel);border:1px solid var(--line);padding:22px;border-radius:17px}
+strong{display:block;font-size:clamp(24px,3vw,34px);letter-spacing:-1px;margin:7px 0;overflow-wrap:anywhere}
+button,select{font:inherit;font-size:13px;color:var(--text);background:var(--panel);border:1px solid var(--line);padding:8px 13px;border-radius:9px;cursor:pointer}
+button:hover,button[aria-pressed=true],select:hover{border-color:var(--mint);color:var(--mint)}
+.tabs{gap:6px}.mint{color:var(--mint)}.red{color:#ff9c99}
+#chart{margin:24px 0 8px}svg{width:100%;display:block;overflow:visible}
+.axis{display:flex;justify-content:space-between;gap:8px;margin:6px 0 18px;font-size:12px}
+#readout{min-height:40px}
+.donut{margin:18px auto;width:154px;height:154px;border-radius:50%;display:grid;place-items:center}
+.center{background:var(--panel);border-radius:50%;width:120px;height:120px;display:grid;place-content:center;text-align:center}
+.center strong{margin:0;font-size:28px}
+.legend{font-size:14px;gap:8px;padding:5px 0}
+.dot{height:10px;width:10px;border-radius:3px}
+.legend b{margin-left:auto;font-weight:500}
+.legend small{width:49px;text-align:right}
+.scroll{overflow:auto;max-height:320px}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+td,th{text-align:right;border-bottom:1px solid var(--line);padding:13px 12px}
+th{font-weight:500;background:var(--panel);position:sticky;top:0}
+td:first-child,th:first-child{text-align:left;padding-left:0}
+footer{padding:24px 0 36px}
+#notice{color:#ffcb82;margin-bottom:12px}
+input{width:100%;accent-color:var(--mint)}
+@media(max-width:850px){.grid{grid-template-columns:1fr}.cards{grid-template-columns:1fr 1fr}}
+@media(max-width:520px){section{padding:14px}.cards,.grid{gap:10px}.intro{margin:20px 0}.axis{font-size:10px}header{gap:6px}button,select{padding:7px 9px}}
+</style>
+</head>
+<body>
+<header><div class="brand"><span class="logo"><i></i><i></i><i></i></span>FazMetrics</div>
+<small id="status"></small></header>
+<main>
+<div class="row intro"><div><h1>Workspace overview</h1><p id="updated"></p></div>
+<div class="tabs"><button id="refresh">Reload</button><button id="download">Export JSON ↓</button></div></div>
+<p id="notice" role="status"></p>
+<div class="cards" id="cards"></div>
+<div class="grid">
+<section>
+<div class="row"><h2>Activity</h2><div class="tabs"><button id="trend">Snapshots</button><button id="git">Git history</button></div></div>
+<div class="row" style="margin-top:16px"><small id="caption"></small><select id="metric" aria-label="Chart metric"></select></div>
+<div id="chart"></div>
+<div class="axis" id="axis"></div>
+<input id="point" type="range" aria-label="Inspect data point" min="0" step="1">
+<p id="readout" aria-live="polite"></p>
+</section>
+<section><div class="row"><h2>Languages</h2><small>By nonblank lines</small></div>
+<div class="donut" id="ring"><div class="center"><strong id="count"></strong><small>Languages</small></div></div>
+<div id="languages" class="scroll"></div></section>
+</div>
+<section><div class="row"><h2>Projects</h2><select id="sort" aria-label="Order projects"><option value="lines">Most lines</option><option value="files">Most files</option><option value="id">Project ID</option></select></div>
+<div class="scroll"><table><thead id="head"></thead><tbody id="projects"></tbody></table></div></section>
+<footer>Local report · Project IDs follow scan order. Git includes all contributors on HEAD. Tracking samples saved files only.</footer>
+</main>
+<script>
+const data=/*REPORT*/null;
+const {report:r,samples,interval,error}=data;
+const $=id=>document.getElementById(id);
+const fmt=n=>n.toLocaleString();
+const date=s=>new Date(s).toLocaleString();
+const t=r.totals,last=samples.at(-1),historyOn=r.history_enabled;
+const fields={lines:'Lines',files:'Files',commits:'Commits',additions:'Additions',deletions:'Deletions'};
+$('status').textContent=interval?'● Local · '+interval+'s interval':'Local · Saved report';
+$('updated').textContent='Last successful scan · '+date(last.time);
+if(error) $('notice').textContent='Scan failed. Showing the last good result while the tracker retries.';
+else if(interval && Date.now()-Date.parse(last.time)>(interval*2+30)*1000)
+  $('notice').textContent='Report may be stale. Check --status in the terminal.';
+$('refresh').onclick=()=>location.reload();
+$('download').onclick=()=>{
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));
+  link.download='fazmetrics.json'; link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+const delta=t.lines-samples[0].lines;
+function card(title,value,note){
+  $('cards').insertAdjacentHTML('beforeend','<section><small>'+title+'</small><strong>'+value+'</strong><p>'+note+'</p></section>');
+}
+card('Nonblank lines',fmt(t.lines),samples.length>1?(delta>0?'+':'')+fmt(delta)+' since first sample':'Current snapshot');
+card('Source files',fmt(t.files),Object.keys(r.projects).length+(Object.keys(r.projects).length===1?' project':' projects'));
+card('Git commits',historyOn?fmt(t.commits):'—',historyOn?'All contributors':'History disabled');
+card('Git line changes',historyOn?'<span class="mint">+'+fmt(t.additions)+'</span>':'—',
+     historyOn?'<span class="red">−'+fmt(t.deletions)+' deleted</span>':'History disabled');
+const colors=['#67e4be','#89adff','#cf9cff','#ffbf75','#ff889c','#68d2fe','#e6dc88'];
+const langs=Object.entries(r.languages).sort((a,b)=>b[1].lines-a[1].lines);
+$('count').textContent=langs.length;
+let pct=0,stops=[];
+langs.forEach(([name,row],i)=>{
+  const share=row.lines/Math.max(1,t.lines)*100,color=colors[i%colors.length];
+  stops.push(color+' '+pct+'% '+(pct+share)+'%'); pct+=share;
+  $('languages').insertAdjacentHTML('beforeend','<div class="legend"><span class="dot" style="background:'+color+'"></span>'+name+'<b>'+fmt(row.lines)+'</b><small>'+share.toFixed(1)+'%</small></div>');
+});
+$('ring').style.background=t.lines?'conic-gradient('+stops.join(',')+')':'var(--line)';
+if(!langs.length) $('languages').textContent='No supported source files found.';
+const columns=Object.keys(fields).slice(0,historyOn?5:2);
+$('head').innerHTML='<tr><th>Project</th>'+columns.map(k=>'<th>'+fields[k]+'</th>').join('')+'</tr>';
+function projects(){
+  const key=$('sort').value;
+  const rows=Object.entries(r.projects);
+  if(key!=='id') rows.sort((a,b)=>b[1][key]-a[1][key]);
+  $('projects').innerHTML=rows.map(([id,row])=>'<tr><td>'+id+'</td>'+columns.map(k=>'<td>'+fmt(row[k])+'</td>').join('')+'</tr>').join('');
+}
+$('sort').onchange=projects; projects();
+const months=Object.entries(r.activity).map(([time,values])=>({time,...values}));
+$('git').disabled=!months.length;
+$('git').hidden=!months.length;
+let mode;
+function show(next,key){
+  mode=next;
+  for(const id of ['trend','git']) $(id).setAttribute('aria-pressed',id===mode);
+  const keys=mode==='git'?['commits','additions','deletions']:['lines','files'];
+  $('metric').replaceChildren(...keys.map(k=>new Option(fields[k],k)));
+  if(keys.includes(key)) $('metric').value=key;
+  plot();
+}
+function plot(){
+  const monthly=mode==='git',key=$('metric').value;
+  const rows=(monthly?months:samples).slice(monthly?-36:-120);
+  const n=rows.length,values=rows.map(row=>row[key]);
+  const high=Math.max(...values),low=monthly?0:Math.min(...values);
+  const width=600,x=i=>monthly?(i+.5)*width/n:n===1?300:i*width/(n-1);
+  const y=i=>high===low?100:190-180*(values[i]-low)/(high-low);
+  $('caption').textContent=monthly?n+(n===1?' active month':' active months')+' · HEAD':n+(n===1?' recent sample':' recent samples');
+  const coords=values.map((v,i)=>x(i)+','+y(i)).join(' ');
+  let svg='<svg viewBox="0 0 600 200" role="img" aria-label="'+fields[key]+' from '+low+' to '+high+'">';
+  for(const h of [10,55,100,145,190]) svg+='<path stroke="#2c3b50" stroke-dasharray="4 5" d="M0 '+h+'H600"/>';
+  if(monthly){
+    const w=Math.min(60,width/n*.68);
+    values.forEach((v,i)=>{svg+='<rect x="'+(x(i)-w/2)+'" width="'+w+'" y="'+(v?y(i):190)+'" height="'+(v?190-y(i):0)+'" rx="4" fill="#89adff"/>';});
+  }else if(n>1){
+    svg+='<defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="#67e4be" stop-opacity=".32"/><stop offset="1" stop-color="#67e4be" stop-opacity="0"/></linearGradient></defs>';
+    svg+='<polygon points="0,200 '+coords+' 600,200" fill="url(#fade)"/><polyline points="'+coords+'" fill="none" stroke="#67e4be" stroke-width="3"/>';
+  }
+  $('chart').innerHTML=svg+'<circle id="cursor" r="6" stroke="#111b29" stroke-width="2" fill="#fff"/></svg>';
+  const label=i=>monthly?rows[i].time:date(rows[i].time);
+  $('axis').innerHTML='<span>'+label(0)+'</span><span>'+(n>1?label(n-1):'')+'</span>';
+  const slider=$('point');
+  slider.max=n-1;slider.value=n-1;slider.hidden=n===1;
+  function inspect(i){
+    $('cursor').setAttribute('cx',x(i));$('cursor').setAttribute('cy',monthly&&!values[i]?190:y(i));
+    $('readout').textContent=label(i)+' · '+fmt(values[i])+' '+fields[key].toLowerCase()+
+      (n===1&&!monthly?' · Start tracking or wait for the next scan to see changes.':' · Peak '+fmt(high));
+  }
+  slider.oninput=()=>inspect(+slider.value);
+  $('chart').onpointermove=e=>{
+    const box=$('chart').getBoundingClientRect(),f=(e.clientX-box.left)/box.width;
+    slider.value=monthly?Math.floor(f*n):Math.round(f*(n-1));inspect(+slider.value);
+  };
+  inspect(n-1);
+  location.replace('#'+mode+'-'+key);
+}
+$('trend').onclick=()=>show('trend');$('git').onclick=()=>show('git');
+$('metric').onchange=plot;
+const [initial,key]=location.hash.slice(1).split('-');
+show(months.length&&(initial==='git'||(!initial&&samples.length===1))?'git':'trend',key);
+if(interval) setTimeout(()=>location.reload(),Math.max(10000,Math.min(interval*1000,60000)));
+</script>
+</body>
+</html>

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import time
 
 CLI = Path(__file__).with_name("fazmetrics.py").resolve()
 
@@ -16,7 +17,8 @@ class Integration(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve() / "anonymous-fixture"
         self.root.mkdir()
-        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+        self.state = self.root.parent / "state"
+        self.env = dict(os.environ, FAZMETRICS_HOME=str(self.state), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                         GIT_AUTHOR_DATE="2025-01-01T12:00:00Z",
                         GIT_COMMITTER_DATE="2025-01-01T12:00:00Z")
 
@@ -96,6 +98,59 @@ class Integration(unittest.TestCase):
             self.skipTest("symlink creation unavailable")
         self.assertEqual(self.report()["totals"]["files"], 0)
         self.cli(self.root / "loop", code=2)
+
+    def wait_until(self, predicate):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.2)
+        self.fail("Tracker did not reach expected state")
+
+    def page_data(self):
+        page = (self.state / "dashboard.html").read_text(encoding="utf-8")
+        self.assertNotIn("anonymous-fixture", page)
+        self.assertNotIn("PRIVATE_CONTENT", page)
+        self.assertNotIn(str(self.root.parent), page)
+        return json.JSONDecoder().raw_decode(page.split("const data=", 1)[1])[0]
+
+    def test_dashboard(self):
+        self.put("thing.py", "PRIVATE_CONTENT")
+        self.assertIn("dashboard.html", self.cli("--dashboard", "--no-open", self.root))
+        data = self.page_data()
+        self.assertEqual(data["report"], self.report())
+        self.assertEqual(data["interval"], 0)
+        self.cli("--dashboard", "--no-open")
+        self.cli("--interval", "0", "--track", self.root, code=2)
+        self.cli("--track", code=2)
+
+    def test_tracking(self):
+        self.put("thing.py", "PRIVATE_CONTENT")
+        page = self.state / "dashboard.html"
+        self.addCleanup(self.cli, "--stop")
+        self.cli("--track", "--interval", "1", "--snapshot", self.root)
+        self.wait_until(page.exists)
+        self.assertIn("Running", self.cli("--status"))
+        self.cli("--track", self.root, code=2)
+        self.cli("--dashboard", "--no-open", self.root, code=2)
+        self.put("thing.py", "one\ntwo")
+        self.wait_until(lambda: self.page_data()["samples"][-1]["lines"] == 2)
+        self.assertEqual(self.page_data()["samples"][0]["lines"], 1)
+        moved = self.root.rename(self.root.parent / "moved")
+        self.wait_until(lambda: self.page_data()["error"])
+        moved.rename(self.root)
+        self.wait_until(lambda: not self.page_data()["error"])
+        self.assertIn("Stopped", self.cli("--stop"))
+        self.assertEqual(self.page_data()["interval"], 0)
+        self.assertIn("Stopped", self.cli("--status"))
+        count = len(self.page_data()["samples"])
+        self.cli("--track", "--snapshot", self.root)
+        self.wait_until(lambda: len(self.page_data()["samples"]) > count)
+        self.cli("--stop")
+        self.cli("--track", self.root)
+        self.wait_until(lambda: self.page_data()["report"]["history_enabled"])
+        self.assertEqual(len(self.page_data()["samples"]), 1)
+        self.cli("--stop")
 
     def test_formats(self):
         self.put("a.go")
